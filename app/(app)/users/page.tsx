@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getEffective } from "@/lib/effective";
 import UsersManager, { type UserRow } from "@/components/UsersManager";
+import SquadSyncImport from "@/components/SquadSyncImport";
 
 export const dynamic = "force-dynamic";
 
@@ -21,12 +22,19 @@ export default async function UsersPage() {
   const profile = eff?.profile ?? null;
   if (profile?.role !== "Admin") redirect("/dashboard");
 
-  const { data: users } = await supabase
-    .from("users")
-    .select(
-      "id, email, role, hr_code, legacy_id, first_name, last_name, mobile_number, squad, job_title, is_active"
-    )
-    .order("hr_code");
+  // Paged: PostgREST returns at most 1000 rows per request.
+  const users: any[] = [];
+  for (let start = 0; start < 100000; start += 1000) {
+    const { data } = await supabase
+      .from("users")
+      .select(
+        "id, email, role, hr_code, legacy_id, first_name, last_name, mobile_number, squad, job_title, is_active"
+      )
+      .order("hr_code")
+      .range(start, start + 999);
+    users.push(...(data ?? []));
+    if (!data || data.length < 1000) break;
+  }
 
   const teams = Array.from(
     new Set((users ?? []).map((u: any) => u.squad).filter(Boolean) as string[])
@@ -46,5 +54,10 @@ export default async function UsersPage() {
     is_active: !!u.is_active,
   }));
 
-  return <UsersManager rows={rows} teams={teams} currentUserId={user.id} />;
+  return (
+    <div className="space-y-6">
+      <SquadSyncImport />
+      <UsersManager rows={rows} teams={teams} currentUserId={user.id} />
+    </div>
+  );
 }

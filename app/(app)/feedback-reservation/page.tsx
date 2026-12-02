@@ -17,11 +17,18 @@ export default async function FeedbackReservationPage() {
   const role = (profile?.role ?? "Viewer") as "Admin" | "Reviewer" | "Viewer";
   if (role === "Viewer") redirect("/analytics");
 
-  const { data: usersDirRaw } = await supabase
-    .from("users")
-    .select("hr_code, first_name, last_name, squad")
-    .not("hr_code", "is", null)
-    .order("hr_code");
+  // Paged: PostgREST returns at most 1000 rows per request.
+  const usersDirRaw: any[] = [];
+  for (let start = 0; start < 100000; start += 1000) {
+    const { data } = await supabase
+      .from("users")
+      .select("hr_code, first_name, last_name, squad")
+      .not("hr_code", "is", null)
+      .order("hr_code")
+      .range(start, start + 999);
+    usersDirRaw.push(...(data ?? []));
+    if (!data || data.length < 1000) break;
+  }
 
   const opts = (usersDirRaw ?? []).map((u: any) => ({
     hr_code: u.hr_code as string,
