@@ -65,13 +65,16 @@ export default function FeedbackProgress({
 
   // Admin: add collectors to an existing session (+ send them the booking email).
   const [addPick, setAddPick] = useState<string[]>([]);
+  // Codes typed by hand (may not exist in Users -> attendance only, no email).
+  const [addManual, setAddManual] = useState<string[]>([]);
+  const [manualText, setManualText] = useState("");
   const [adding, setAdding] = useState(false);
   const [addMsg, setAddMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const collectorByHr = useMemo(() => new Map(collectors.map((c) => [c.hr_code, c])), [collectors]);
 
   async function addCollectors(s: Session) {
-    const existing = new Set(s.attendees.map((a) => a.hr_code));
-    const codes = addPick.filter((c) => !existing.has(c));
+    const existing = new Set(s.attendees.map((a) => a.hr_code.toUpperCase()));
+    const codes = Array.from(new Set([...addPick, ...addManual])).filter((c) => !existing.has(c.toUpperCase()));
     if (codes.length === 0) return;
     setAdding(true);
     setAddMsg(null);
@@ -126,8 +129,17 @@ export default function FeedbackProgress({
       )
     );
     setAddPick([]);
+    setAddManual([]);
+    setManualText("");
     setAdding(false);
-    setAddMsg({ type: "ok", text: `Added ${data.length} collector(s) and emailed them.` });
+    const noUser = codes.filter((c) => !collectorByHr.has(c)).length;
+    setAddMsg({
+      type: "ok",
+      text:
+        `Added ${data.length} collector(s).` +
+        (data.length - noUser > 0 ? ` Emailed ${data.length - noUser}.` : "") +
+        (noUser > 0 ? ` ${noUser} not in Users - added for attendance only, no email.` : ""),
+    });
   }
   // v59: multi-select filters. Empty arrays = "all".
   const [statusFilter, setStatusFilter] = useState<string[]>([]);
@@ -260,6 +272,8 @@ export default function FeedbackProgress({
   function openEdit(s: Session) {
     setEditingId(s.id);
     setAddPick([]);
+    setAddManual([]);
+    setManualText("");
     setAddMsg(null);
     setEditDraft({
       session_date: s.session_date ?? "",
@@ -857,15 +871,46 @@ export default function FeedbackProgress({
                             placeholder="Pick collectors…"
                           />
                         </div>
+                        <input
+                          value={manualText}
+                          onChange={(e) => setManualText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key !== "Enter") return;
+                            e.preventDefault();
+                            const v = manualText.trim().toUpperCase();
+                            if (v && !addManual.includes(v)) setAddManual((m) => [...m, v]);
+                            setManualText("");
+                          }}
+                          placeholder="or type a code + Enter"
+                          className={`${inputCls} w-48`}
+                        />
                         <button
                           type="button"
                           onClick={() => addCollectors(s)}
-                          disabled={adding || addPick.length === 0}
+                          disabled={adding || addPick.length + addManual.length === 0}
                           className="rounded-lg bg-emerald-600 text-white px-4 py-2 text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
                         >
-                          {adding ? "Adding…" : `Add ${addPick.length || ""} & send email`}
+                          {adding ? "Adding…" : `Add ${addPick.length + addManual.length || ""} & send email`}
                         </button>
                       </div>
+                      {addManual.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {addManual.map((c) => {
+                            const known = collectorByHr.has(c);
+                            return (
+                              <span key={c}
+                                title={known ? "In Users - will get an email" : "Not in Users - attendance only, no email"}
+                                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs ${
+                                  known ? "bg-slate-100 dark:bg-slate-800" : "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
+                                }`}>
+                                {c}{known ? "" : " · no email"}
+                                <button type="button" className="text-slate-400 hover:text-red-600"
+                                  onClick={() => setAddManual((m) => m.filter((x) => x !== c))}>×</button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
                       {addMsg && (
                         <p className={`mt-2 text-xs ${addMsg.type === "ok" ? "text-emerald-600" : "text-red-600"}`}>{addMsg.text}</p>
                       )}
