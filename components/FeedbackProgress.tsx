@@ -53,12 +53,82 @@ function isoDate(d: Date) {
 export default function FeedbackProgress({
   initial,
   isAdmin = false,
+  collectors = [],
 }: {
   initial: Session[];
   isAdmin?: boolean;
+  // Admin: directory used to add collectors to an existing session.
+  collectors?: { hr_code: string; name: string | null; team: string | null }[];
 }) {
   const supabase = createClient();
   const [sessions, setSessions] = useState<Session[]>(initial);
+
+  // Admin: add collectors to an existing session (+ send them the booking email).
+  const [addPick, setAddPick] = useState<string[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [addMsg, setAddMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const collectorByHr = useMemo(() => new Map(collectors.map((c) => [c.hr_code, c])), [collectors]);
+
+  async function addCollectors(s: Session) {
+    const existing = new Set(s.attendees.map((a) => a.hr_code));
+    const codes = addPick.filter((c) => !existing.has(c));
+    if (codes.length === 0) return;
+    setAdding(true);
+    setAddMsg(null);
+    const { data, error } = await supabase
+      .from("feedback_attendees")
+      .insert(codes.map((hr) => ({ reservation_id: s.id, hr_code: hr })))
+      .select("id, hr_code, attendance, comment");
+    if (error || !data) {
+      setAdding(false);
+      setAddMsg({ type: "err", text: error?.message ?? "Could not add" });
+      return;
+    }
+    const newCount = s.attendees.length + data.length;
+    if (newCount > 1 && !s.is_group) {
+      await supabase.from("feedback_reservations").update({ is_group: true }).eq("id", s.id);
+    }
+    // Same booking email (+ TeamLeader CC) the new collectors would have got.
+    fetch("/api/feedback-notify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        hr_codes: codes,
+        session_date: s.session_date,
+        session_time: s.session_time,
+        mode: s.mode,
+        meet_link: s.meet_link,
+        location: s.location,
+        shift: s.shift,
+        topic: s.topic ?? null,
+        comment: s.comment ?? null,
+      }),
+    }).catch(() => {});
+    setSessions((prev) =>
+      prev.map((x) =>
+        x.id !== s.id
+          ? x
+          : {
+              ...x,
+              is_group: newCount > 1,
+              attendees: [
+                ...x.attendees,
+                ...(data as any[]).map((a) => ({
+                  id: a.id,
+                  hr_code: a.hr_code,
+                  attendance: a.attendance,
+                  comment: a.comment,
+                  name: collectorByHr.get(a.hr_code)?.name ?? null,
+                  team: collectorByHr.get(a.hr_code)?.team ?? null,
+                })),
+              ],
+            }
+      )
+    );
+    setAddPick([]);
+    setAdding(false);
+    setAddMsg({ type: "ok", text: `Added ${data.length} collector(s) and emailed them.` });
+  }
   // v59: multi-select filters. Empty arrays = "all".
   const [statusFilter, setStatusFilter] = useState<string[]>([]);
   const [teamFilter, setTeamFilter] = useState<string[]>([]);
@@ -189,6 +259,8 @@ export default function FeedbackProgress({
 
   function openEdit(s: Session) {
     setEditingId(s.id);
+    setAddPick([]);
+    setAddMsg(null);
     setEditDraft({
       session_date: s.session_date ?? "",
       session_time: s.session_time ?? "",
@@ -766,6 +838,39 @@ export default function FeedbackProgress({
                     </div>
                   </div>
                   {editMsg && <p className="mt-2 text-xs text-red-600">{editMsg}</p>}
+
+                  {/* Add collectors */}
+                  {collectors.length > 0 && (
+                    <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-700">
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mb-1">Add collectors to this session</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="w-80">
+                          <MultiSelectCombobox
+                            options={collectors
+                              .filter((c) => !s.attendees.some((a) => a.hr_code === c.hr_code))
+                              .map((c) => ({
+                                value: c.hr_code,
+                                label: `${c.hr_code}${c.name ? ` - ${first3(c.name)}` : ""}${c.team ? ` - ${c.team}` : ""}`,
+                              }))}
+                            values={addPick}
+                            onApply={setAddPick}
+                            placeholder="Pick collectors…"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => addCollectors(s)}
+                          disabled={adding || addPick.length === 0}
+                          className="rounded-lg bg-emerald-600 text-white px-4 py-2 text-sm font-medium hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          {adding ? "Adding…" : `Add ${addPick.length || ""} & send email`}
+                        </button>
+                      </div>
+                      {addMsg && (
+                        <p className={`mt-2 text-xs ${addMsg.type === "ok" ? "text-emerald-600" : "text-red-600"}`}>{addMsg.text}</p>
+                      )}
+                    </div>
+                  )}
 
                   {/* Delete section */}
                   <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-700">

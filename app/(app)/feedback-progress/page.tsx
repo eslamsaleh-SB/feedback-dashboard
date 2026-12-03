@@ -28,9 +28,17 @@ export default async function FeedbackProgressPage() {
     .order("session_time", { ascending: true });
 
   // Collector directory for names/teams.
-  const { data: usersDirRaw } = await supabase
-    .from("users")
-    .select("hr_code, first_name, last_name, squad");
+  // Paged: PostgREST returns at most 1000 rows per request.
+  const usersDirRaw: any[] = [];
+  for (let start = 0; start < 100000; start += 1000) {
+    const { data } = await supabase
+      .from("users")
+      .select("hr_code, first_name, last_name, squad")
+      .order("hr_code")
+      .range(start, start + 999);
+    usersDirRaw.push(...(data ?? []));
+    if (!data || data.length < 1000) break;
+  }
   const byHr = new Map<string, { name: string | null; team: string | null }>();
   (usersDirRaw ?? []).forEach((u: any) => {
     if (!u.hr_code) return;
@@ -60,5 +68,9 @@ export default async function FeedbackProgressPage() {
     })),
   }));
 
-  return <FeedbackProgress initial={sessions} isAdmin={isAdmin} />;
+  const collectorOpts = Array.from(byHr.entries())
+    .map(([hr_code, v]) => ({ hr_code, name: v.name, team: v.team }))
+    .sort((a, b) => a.hr_code.localeCompare(b.hr_code));
+
+  return <FeedbackProgress initial={sessions} isAdmin={isAdmin} collectors={isAdmin ? collectorOpts : []} />;
 }
