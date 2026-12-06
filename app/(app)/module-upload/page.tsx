@@ -38,18 +38,21 @@ export default async function ModuleUploadPage() {
   // where the next upload should start). Two tiny ordered queries per module.
   const coverage = await Promise.all(
     MODULES.map(async (m) => {
-      const [{ data: last }, { data: first }, { count }] = await Promise.all([
+      const [{ data: last }, { data: first }, { count }, { count: noDate }] = await Promise.all([
         supabase.from("module_totals").select("review_date").eq("module", m.value)
           .not("review_date", "is", null).order("review_date", { ascending: false }).limit(1),
         supabase.from("module_totals").select("review_date").eq("module", m.value)
           .not("review_date", "is", null).order("review_date", { ascending: true }).limit(1),
         supabase.from("module_totals").select("matchid", { count: "exact", head: true }).eq("module", m.value),
+        supabase.from("module_totals").select("matchid", { count: "exact", head: true }).eq("module", m.value)
+          .is("review_date", null),
       ]);
       return {
         label: m.label,
         first: (first?.[0]?.review_date as string | undefined) ?? null,
         last: (last?.[0]?.review_date as string | undefined) ?? null,
         parts: count ?? 0,
+        noDate: noDate ?? 0,
       };
     })
   );
@@ -84,7 +87,14 @@ export default async function ModuleUploadPage() {
                 <td className="py-1.5 pr-3 tabular-nums text-slate-500">{c.first ?? "-"}</td>
                 <td className="py-1.5 pr-3 tabular-nums">{c.last ?? <span className="text-slate-400">nothing yet</span>}</td>
                 <td className="py-1.5 pr-3 tabular-nums text-emerald-600">{c.last ? nextDay(c.last) : "-"}</td>
-                <td className="py-1.5 tabular-nums text-right text-slate-500">{c.parts.toLocaleString()}</td>
+                <td className="py-1.5 tabular-nums text-right text-slate-500">
+                  {c.parts.toLocaleString()}
+                  {c.noDate > 0 && (
+                    <span className="block text-xs text-amber-600" title="These parts have no review_date, so date filters (Collectors Performance, Feedback Impact) skip them">
+                      {c.noDate.toLocaleString()} without a date
+                    </span>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>
