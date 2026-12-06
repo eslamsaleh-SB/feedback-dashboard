@@ -54,69 +54,116 @@ function toRecords(rows: string[][]): Record<string, string>[] {
 const canon = (h: string) =>
   h.trim().toLowerCase().replace(/\s*\(.*?\)\s*/g, "").replace(/_global$/, "").replace(/\s+/g, "_");
 
-type DetailInfo = { rawRows: number; duplicates: number; noKey: number; module: string | null };
+type DetailInfo = {
+  rawRows: number;
+  duplicates: number;
+  noKey: number;
+  module: string | null;
+  summed: boolean; // true = summed a total_errors column, false = one row per mistake
+};
 
-// Tableau "details" export = one row per mistake with a unique `key`.
-// Collapse it in the browser to one total per match part, dropping duplicate
-// keys, so even 50+ MB files upload (the server only receives the totals).
+// Tableau "details" export = one row per event/mistake with a unique `key`.
+// Collapsed in the browser to one total per match part (duplicate keys
+// dropped), so even 100+ MB files upload - the server only gets the totals.
+// If the file has a total_errors column (e.g. Freeze Frame "Shot Details",
+// one row per shot) it is summed; otherwise every row counts as one mistake.
+class DetailsAggregator {
+  private keyCol: string;
+  private matchCol: string;
+  private partCol: string;
+  private hrCol?: string;
+  private dateCol?: string;
+  private errCol?: string;
+  private moduleCol?: string;
+  private seen = new Set<string>();
+  private parts = new Map<string, { matchid: string; partid: string; collector: string; review_date: string; n: number }>();
+  private modules = new Set<string>();
+  private guessedModule: string | null = null;
+  rawRows = 0;
+  duplicates = 0;
+  noKey = 0;
+
+  static from(headers: string[]): DetailsAggregator | null {
+    const col: Record<string, string> = {};
+    for (const h of headers) {
+      const c = canon(h);
+      if (c && !(c in col)) col[c] = h;
+    }
+    const keyCol = col["key"];
+    const matchCol = col["match_id"] ?? col["matchid"];
+    const partCol = col["part_id"] ?? col["partid"];
+    if (!keyCol || !matchCol || !partCol) return null;
+    const a = new DetailsAggregator(keyCol, matchCol, partCol);
+    a.hrCol = col["hc_hr_code"] ?? col["collector_hr_code"] ?? col["hr_code"] ?? col["collector"];
+    a.dateCol = col["review_date"] ?? col["a_review_date"] ?? col["date"];
+    a.errCol = col["total_errors"] ?? col["total_mistakes"] ?? col["errors"];
+    a.moduleCol = col["module"];
+    if (headers.some((h) => canon(h).includes("ff_score"))) a.guessedModule = "freeze_frame";
+    return a;
+  }
+
+  private constructor(k: string, m: string, p: string) {
+    this.keyCol = k;
+    this.matchCol = m;
+    this.partCol = p;
+  }
+
+  add(r: Record<string, string>) {
+    this.rawRows++;
+    const key = String(r[this.keyCol] ?? "").trim();
+    if (!key) this.noKey++;
+    else if (this.seen.has(key)) { this.duplicates++; return; }
+    else this.seen.add(key);
+    const matchid = String(r[this.matchCol] ?? "").trim();
+    const partid = String(r[this.partCol] ?? "").trim();
+    if (!matchid || !partid) return;
+    if (this.moduleCol && r[this.moduleCol]) this.modules.add(String(r[this.moduleCol]).trim().toLowerCase());
+    const inc = this.errCol ? parseFloat(String(r[this.errCol] ?? "").replace(/,/g, "")) || 0 : 1;
+    const k = `${matchid}|${partid}`;
+    const cur = this.parts.get(k);
+    if (cur) {
+      cur.n += inc;
+      if (!cur.collector && this.hrCol && r[this.hrCol]) cur.collector = String(r[this.hrCol]).trim();
+      if (!cur.review_date && this.dateCol && r[this.dateCol]) cur.review_date = String(r[this.dateCol]).trim();
+    } else {
+      this.parts.set(k, {
+        matchid,
+        partid,
+        collector: this.hrCol ? String(r[this.hrCol] ?? "").trim() : "",
+        review_date: this.dateCol ? String(r[this.dateCol] ?? "").trim() : "",
+        n: inc,
+      });
+    }
+  }
+
+  result(): { rows: Record<string, string>[]; info: DetailInfo } {
+    return {
+      rows: Array.from(this.parts.values()).map((p) => ({
+        matchid: p.matchid,
+        partid: p.partid,
+        collector: p.collector,
+        review_date: p.review_date, // raw; the server works out dd/mm vs mm/dd
+        total_mistakes: String(Math.round(p.n)),
+      })),
+      info: {
+        rawRows: this.rawRows,
+        duplicates: this.duplicates,
+        noKey: this.noKey,
+        module: this.modules.size === 1 ? Array.from(this.modules)[0] : this.guessedModule,
+        summed: !!this.errCol,
+      },
+    };
+  }
+}
+
 function aggregateDetails(
   recs: Record<string, string>[]
 ): { rows: Record<string, string>[]; info: DetailInfo } | null {
   if (recs.length === 0) return null;
-  const col: Record<string, string> = {};
-  for (const h of Object.keys(recs[0])) {
-    const c = canon(h);
-    if (!(c in col)) col[c] = h;
-  }
-  const keyCol = col["key"];
-  const matchCol = col["match_id"] ?? col["matchid"];
-  const partCol = col["part_id"] ?? col["partid"];
-  const hrCol = col["hc_hr_code"] ?? col["collector_hr_code"] ?? col["hr_code"] ?? col["collector"];
-  const dateCol = col["review_date"];
-  if (!keyCol || !matchCol || !partCol) return null;
-
-  const seen = new Set<string>();
-  const parts = new Map<string, { matchid: string; partid: string; collector: string; review_date: string; n: number }>();
-  const modules = new Set<string>();
-  let duplicates = 0;
-  let noKey = 0;
-  for (const r of recs) {
-    const key = (r[keyCol] ?? "").trim();
-    if (!key) noKey++;
-    else if (seen.has(key)) { duplicates++; continue; }
-    else seen.add(key);
-    const matchid = (r[matchCol] ?? "").trim();
-    const partid = (r[partCol] ?? "").trim();
-    if (!matchid || !partid) continue;
-    if (col["module"] && r[col["module"]]) modules.add(r[col["module"]].trim().toLowerCase());
-    const k = `${matchid}|${partid}`;
-    const date = dateCol ? (r[dateCol] ?? "").trim() : "";
-    const hr = hrCol ? (r[hrCol] ?? "").trim() : "";
-    const cur = parts.get(k);
-    if (cur) {
-      cur.n++;
-      if (!cur.collector && hr) cur.collector = hr;
-      if (date && date > cur.review_date) cur.review_date = date;
-    } else {
-      parts.set(k, { matchid, partid, collector: hr, review_date: date, n: 1 });
-    }
-  }
-  const rows = Array.from(parts.values()).map((p) => ({
-    matchid: p.matchid,
-    partid: p.partid,
-    collector: p.collector,
-    review_date: p.review_date,
-    total_mistakes: String(p.n),
-  }));
-  return {
-    rows,
-    info: {
-      rawRows: recs.length,
-      duplicates,
-      noKey,
-      module: modules.size === 1 ? Array.from(modules)[0] : null,
-    },
-  };
+  const a = DetailsAggregator.from(Object.keys(recs[0]));
+  if (!a) return null;
+  for (const r of recs) a.add(r);
+  return a.result();
 }
 
 export default function ModuleUploadForm({
@@ -149,41 +196,87 @@ export default function ModuleUploadForm({
     setFileName(file.name);
     setParsing(true);
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const text = decodeBytes(reader.result as ArrayBuffer);
-        // Auto-detect the delimiter (comma, tab, ;, …). No header so we can
-        // locate the real header row ourselves.
-        const parsed = Papa.parse<string[]>(text, { skipEmptyLines: "greedy" });
-        const recs = toRecords(parsed.data as string[][]);
-        if (recs.length === 0) {
-          setMsg({ type: "err", text: "Couldn't find a header row with a 'matchid' column." });
-        } else {
-          const agg = aggregateDetails(recs);
-          if (agg) {
-            setDetail(agg.info);
-            if (agg.info.module && MODULES.some((m) => m.value === agg.info.module)) {
-              setModule(agg.info.module);
-            }
-            setHeaders(Object.keys(agg.rows[0] ?? {}));
-            setRecords(agg.rows);
+    const applyDetails = (agg: { rows: Record<string, string>[]; info: DetailInfo }) => {
+      setDetail(agg.info);
+      if (agg.info.module && MODULES.some((m) => m.value === agg.info.module)) setModule(agg.info.module);
+      setHeaders(Object.keys(agg.rows[0] ?? {}));
+      setRecords(agg.rows);
+    };
+
+    // Small files, or files whose header isn't on the first line: read whole.
+    const readWhole = () => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const text = decodeBytes(reader.result as ArrayBuffer);
+          const parsed = Papa.parse<string[]>(text, { skipEmptyLines: "greedy" });
+          const recs = toRecords(parsed.data as string[][]);
+          if (recs.length === 0) {
+            setMsg({ type: "err", text: "Couldn't find a header row with a 'matchid' column." });
           } else {
-            setHeaders(Object.keys(recs[0]));
-            setRecords(recs);
+            const agg = aggregateDetails(recs);
+            if (agg) applyDetails(agg);
+            else {
+              setHeaders(Object.keys(recs[0]));
+              setRecords(recs);
+            }
           }
+        } catch (err: any) {
+          setMsg({ type: "err", text: `Could not read file: ${err.message}` });
+        } finally {
+          setParsing(false);
+          setProgress(null);
         }
-      } catch (err: any) {
-        setMsg({ type: "err", text: `Could not read file: ${err.message}` });
-      } finally {
+      };
+      reader.onerror = () => {
         setParsing(false);
-      }
+        setMsg({ type: "err", text: "Could not read that file." });
+      };
+      reader.readAsArrayBuffer(file);
     };
-    reader.onerror = () => {
-      setParsing(false);
-      setMsg({ type: "err", text: "Could not read that file." });
-    };
-    reader.readAsArrayBuffer(file);
+
+    // Peek at the first bytes: encoding + is the header (with a key column) on line 1?
+    file
+      .slice(0, 256 * 1024)
+      .arrayBuffer()
+      .then((buf) => {
+        const b = new Uint8Array(buf);
+        const encoding =
+          b[0] === 0xff && b[1] === 0xfe ? "utf-16le" : b[0] === 0xfe && b[1] === 0xff ? "utf-16be" : "utf-8";
+        const head = decodeBytes(buf);
+        const firstLine = head.split(/\r?\n/)[0] ?? "";
+        const sep = firstLine.includes("\t") ? "\t" : firstLine.includes(";") && !firstLine.includes(",") ? ";" : ",";
+        const fields = firstLine.split(sep).map((h) => h.replace(/^\uFEFF/, "").replace(/^"|"$/g, ""));
+        const agg = DetailsAggregator.from(fields);
+        if (!agg) return readWhole();
+
+        // Stream the file in chunks so very large exports don't run out of memory.
+        const bytesPerChar = encoding === "utf-8" ? 1 : 2;
+        Papa.parse<Record<string, string>>(file, {
+          header: true,
+          encoding,
+          delimiter: sep,
+          skipEmptyLines: "greedy",
+          transformHeader: (h) => h.replace(/^\uFEFF/, ""),
+          chunkSize: 8 * 1024 * 1024,
+          chunk: (res) => {
+            for (const r of res.data) agg.add(r);
+            const pct = Math.min(99, Math.round(((res.meta.cursor * bytesPerChar) / file.size) * 100));
+            setProgress(`${pct}% · ${agg.rawRows.toLocaleString()} rows`);
+          },
+          complete: () => {
+            applyDetails(agg.result());
+            setParsing(false);
+            setProgress(null);
+          },
+          error: (err) => {
+            setParsing(false);
+            setProgress(null);
+            setMsg({ type: "err", text: `Could not read file: ${err.message}` });
+          },
+        });
+      })
+      .catch(() => readWhole());
   }
 
   const preview = useMemo(() => records.slice(0, 5), [records]);
@@ -296,7 +389,7 @@ export default function ModuleUploadForm({
             <p className="text-xs text-slate-400 dark:text-slate-500 mt-1">
               {fileName}
               {parsing
-                ? " · parsing…"
+                ? ` · reading… ${progress ?? ""}`
                 : records.length > 0
                 ? ` · ${records.length} row(s) · ${headers.length} column(s)`
                 : ""}
@@ -304,7 +397,8 @@ export default function ModuleUploadForm({
           )}
           {detail && (
             <p className="text-xs text-emerald-600 mt-1">
-              Details file: {detail.rawRows.toLocaleString()} mistake rows →{" "}
+              Details file: {detail.rawRows.toLocaleString()} rows
+              {detail.summed ? " (total_errors summed)" : " (1 row = 1 mistake)"} →{" "}
               {records.length.toLocaleString()} match parts
               {detail.duplicates > 0 && ` · ${detail.duplicates.toLocaleString()} duplicate key(s) removed`}
               {detail.noKey > 0 && ` · ${detail.noKey.toLocaleString()} row(s) without a key`}
