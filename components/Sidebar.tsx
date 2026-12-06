@@ -63,8 +63,6 @@ function buildNav(role: AppRole): NavEntry[] {
         { href: "/weekly-quality-score", label: "Weekly Quality Score" },
         { href: "/performance-thresholds", label: "Performance Thresholds" },
         // v59: per-event views built on base_events / extras_events.
-        { href: "/top-events", label: "Top Corrected Events" },
-        { href: "/event-matches", label: "Event Matches" },
       ],
     },
   ];
