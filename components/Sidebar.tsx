@@ -106,6 +106,7 @@ function buildNav(role: AppRole): NavEntry[] {
       { href: "/admin-quizzes", label: "Quiz Analytics" },
       // v59: weekly feedback outcome rollup, drills into Feedback Progress.
       { href: "/feedback-analysis", label: "Feedback Analysis" },
+      { href: "/feedback-impact", label: "Feedback Impact" },
       // v59: per-collector attendance totals, drills into Feedback Progress.
       { href: "/collector-attendance", label: "Collector Attendance" },
     ];
