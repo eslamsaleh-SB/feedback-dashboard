@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import UploadDeleteWidget from "@/components/UploadDeleteWidget";
+import UploadCoverage from "@/components/UploadCoverage";
 
 type FileType = "module" | "freeze_frame";
 
@@ -23,6 +24,7 @@ export default function WeeklyQualityUploadPage() {
   const [type, setType] = useState<FileType>("module");
   const [file, setFile] = useState<File | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [coverageKey, setCoverageKey] = useState(0);
   const [result, setResult] = useState<{
     ok?: boolean;
     upserted?: number;
@@ -49,6 +51,7 @@ export default function WeeklyQualityUploadPage() {
     const res = await fetch("/api/weekly-quality-upload", { method: "POST", body: fd });
     const data = await res.json();
     setResult(data);
+    if (data.ok) setCoverageKey((k) => k + 1);
     setUploading(false);
     if (data.ok) setFile(null);
   }
@@ -66,6 +69,8 @@ export default function WeeklyQualityUploadPage() {
           Freeze Frame (or the reverse). Re-uploading the same week overwrites.
         </p>
       </div>
+
+      <UploadCoverage kind="weekly" refreshKey={coverageKey} />
 
       <form
         onSubmit={handleSubmit}
