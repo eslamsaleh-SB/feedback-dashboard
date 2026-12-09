@@ -11,6 +11,8 @@ export type EmailLogRow = {
   status: "sent" | "failed" | "skipped";
   error: string | null;
   hr_code: string | null;
+  html?: string | null;
+  resent_at?: string | null;
 };
 
 const fmt = (iso: string) => {
@@ -19,7 +21,30 @@ const fmt = (iso: string) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
 
-export default function EmailLogView({ rows, error }: { rows: EmailLogRow[]; error: string | null }) {
+export default function EmailLogView({ rows: initialRows, error }: { rows: EmailLogRow[]; error: string | null }) {
+  const [rows, setRows] = useState<EmailLogRow[]>(initialRows);
+  const [resending, setResending] = useState<number | null>(null);
+  const [resendErr, setResendErr] = useState<Record<number, string>>({});
+
+  async function resend(r: EmailLogRow) {
+    setResending(r.id);
+    setResendErr((m) => ({ ...m, [r.id]: "" }));
+    try {
+      const res = await fetch("/api/admin/email-resend", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: r.id }),
+      });
+      const j = await res.json();
+      if (!res.ok) throw new Error(j.error || "Failed");
+      setRows((p) => p.map((x) => (x.id === r.id ? { ...x, resent_at: j.resent_at } : x)));
+    } catch (e: any) {
+      setResendErr((m) => ({ ...m, [r.id]: e.message }));
+    } finally {
+      setResending(null);
+    }
+  }
+
   const [q, setQ] = useState("");
   const [status, setStatus] = useState<"" | EmailLogRow["status"]>("");
   const [from, setFrom] = useState("");
@@ -149,6 +174,24 @@ export default function EmailLogView({ rows, error }: { rows: EmailLogRow[]; err
                   <td className="px-4 py-2">
                     <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${badge[r.status]}`}>{label[r.status]}</span>
                     {r.error && <p className="text-xs text-slate-400 mt-1 max-w-[240px]">{r.error}</p>}
+                    {r.status === "failed" && (
+                      r.resent_at ? (
+                        <p className="text-xs text-emerald-600 mt-1">Resent ✓ {fmt(r.resent_at)}</p>
+                      ) : (
+                        <div className="mt-1.5">
+                          <button
+                            type="button"
+                            onClick={() => resend(r)}
+                            disabled={resending !== null || !r.html || !r.to_email}
+                            title={r.html ? "Send the same email again" : "Body not saved - this email failed before Resend existed"}
+                            className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40"
+                          >
+                            {resending === r.id ? "Resending…" : "Resend"}
+                          </button>
+                          {resendErr[r.id] && <p className="text-xs text-red-600 mt-1 max-w-[240px]">{resendErr[r.id]}</p>}
+                        </div>
+                      )
+                    )}
                   </td>
                   <td className="px-4 py-2">{r.to_email ?? <span className="text-slate-400">{r.hr_code}</span>}</td>
                   <td className="px-4 py-2 text-slate-500 max-w-[260px] break-words">{r.cc}</td>

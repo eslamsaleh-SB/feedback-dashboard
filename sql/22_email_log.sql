@@ -12,3 +12,8 @@ create table if not exists public.email_log (
 create index if not exists email_log_created_idx on public.email_log (created_at desc);
 -- Only the server (service role) reads/writes it; no client policies.
 alter table public.email_log enable row level security;
+
+-- v2: keep the body of FAILED emails so they can be resent from the Email Log.
+alter table public.email_log add column if not exists html text;
+alter table public.email_log add column if not exists text text;
+alter table public.email_log add column if not exists resent_at timestamptz;

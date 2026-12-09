@@ -29,7 +29,7 @@ export default async function EmailLogPage() {
   for (let start = 0; start < 50000; start += 1000) {
     const { data, error: e } = await admin
       .from("email_log")
-      .select("id, created_at, to_email, cc, subject, status, error, hr_code")
+      .select("*")
       .order("created_at", { ascending: false })
       .range(start, start + 999);
     if (e) { error = e.message; break; }

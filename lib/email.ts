@@ -70,13 +70,21 @@ export async function logEmail(entry: {
   status: "sent" | "failed" | "skipped";
   error?: string | null;
   hr_code?: string | null;
+  // Kept only for failed emails, so they can be resent from the Email Log.
+  html?: string | null;
+  text?: string | null;
 }) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) return;
   try {
     const a = createAdminClient(url, key, { auth: { persistSession: false } });
-    await a.from("email_log").insert(entry);
+    const { error } = await a.from("email_log").insert(entry);
+    if (error && (entry.html || entry.text)) {
+      // html/text columns not added yet -> log without the body.
+      const { html: _h, text: _t, ...rest } = entry;
+      await a.from("email_log").insert(rest);
+    }
     // Cheap housekeeping on ~1 in 20 writes.
     if (Math.random() < 0.05) {
       const cutoff = new Date(Date.now() - LOG_KEEP_DAYS * 86400000).toISOString();
@@ -199,6 +207,8 @@ export async function sendEmail({
       subject,
       status: "failed",
       error: String(e?.message ?? e).slice(0, 500),
+      html,
+      text: plain,
     });
     return false;
   }
