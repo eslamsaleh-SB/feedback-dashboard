@@ -182,8 +182,14 @@ export default function EmailLogView({ rows: initialRows, error }: { rows: Email
                           <button
                             type="button"
                             onClick={() => resend(r)}
-                            disabled={resending !== null || !r.html || !r.to_email}
-                            title={r.html ? "Send the same email again" : "Body not saved - this email failed before Resend existed"}
+                            disabled={resending !== null || !r.to_email || !(r.html || /^Feedback session scheduled - /.test(r.subject ?? ""))}
+                            title={
+                              r.html
+                                ? "Send the same email again"
+                                : /^Feedback session scheduled - /.test(r.subject ?? "")
+                                ? "Rebuilds the booking email from the session and sends it again"
+                                : "Body not saved - this email failed before Resend existed"
+                            }
                             className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-xs font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40"
                           >
                             {resending === r.id ? "Resending…" : "Resend"}
