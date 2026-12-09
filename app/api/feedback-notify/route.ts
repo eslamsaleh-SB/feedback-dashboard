@@ -3,6 +3,8 @@ import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { sendEmail, renderEmail, logEmail } from "@/lib/email";
 
 export const dynamic = "force-dynamic";
+// Emails go out a few at a time (with retries), so allow up to a minute.
+export const maxDuration = 60;
 
 const DASHBOARD_URL =
   process.env.NEXT_PUBLIC_APP_URL ?? "https://feedback-dashboard-7i8h.vercel.app";
@@ -90,7 +92,21 @@ export async function POST(req: NextRequest) {
     squad: string | null;
   }>;
 
+  // Max 3 emails in flight at once - Gmail rejects big bursts (451 4.3.0).
+  let running = 0;
+  const waiters: (() => void)[] = [];
+  const slot = async () => {
+    if (running >= 3) await new Promise<void>((r) => waiters.push(r));
+    running++;
+  };
+  const release = () => {
+    running--;
+    waiters.shift()?.();
+  };
+
   const emailPromises = profilesWithIds.map(async (p) => {
+    await slot();
+    try {
     const { data: { user: u } } = await admin.auth.admin.getUserById(p.id);
     const email = u?.email;
     if (!email) {
@@ -147,6 +163,9 @@ export async function POST(req: NextRequest) {
       text,
       cc: tlCcs,
     });
+    } finally {
+      release();
+    }
   });
 
   // Codes that aren't in Users at all never get an email - log them too.

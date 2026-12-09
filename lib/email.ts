@@ -159,7 +159,7 @@ export async function sendEmail({
       service: "gmail",
       auth: { user, pass },
     });
-    await transporter.sendMail({
+    const mail = {
       from,
       to,
       cc: ccMerged.length > 0 ? ccMerged.join(",") : undefined,
@@ -171,7 +171,24 @@ export async function sendEmail({
         "List-Unsubscribe": `<mailto:${user}?subject=unsubscribe>`,
         "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
       },
-    });
+    };
+    // Gmail answers 421/451/452 ("temporarily rejected") when many emails go
+    // out at once. Those are temporary: wait and try again (up to 3 tries).
+    const delays = [4000, 10000];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await transporter.sendMail(mail);
+        break;
+      } catch (err: any) {
+        const code = Number(err?.responseCode ?? 0);
+        const msg = String(err?.message ?? "");
+        const temporary =
+          (code >= 400 && code < 500) ||
+          /\b4\.\d\.\d\b|ETIMEDOUT|ECONNRESET|ESOCKET|ECONNECTION/i.test(msg);
+        if (!temporary || attempt >= delays.length) throw err;
+        await new Promise((r) => setTimeout(r, delays[attempt]));
+      }
+    }
     await logEmail({ to_email: to, cc: ccMerged.join(", ") || null, subject, status: "sent" });
     return true;
   } catch (e: any) {
